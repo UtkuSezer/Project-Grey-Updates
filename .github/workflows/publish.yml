@@ -1,0 +1,83 @@
+name: Publish Project Grey 0.3.1
+on:
+  push:
+    branches: [publish-grey-031]
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'UtkuSezer/Project-Grey-Updates' && github.actor == 'UtkuSezer'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the Windows and Mac packages
+        run: |
+          set -eu
+          for file in Project-Grey-Windows.zip Project-Grey-macOS.zip latest.json windows.json; do
+            curl --retry 3 -fsSL "https://raw.githubusercontent.com/UtkuSezer/Project-Grey-Updates/f7e7ab156b7f75c979e4875e087d957db7571bc1/$file" -o "$file"
+          done
+          echo "972d76e34c96b9634828f1ac8d3e4d15b9d0e4d316d567b1a4a510bfba9942ee  Project-Grey-Windows.zip" | sha256sum --check
+          echo "591954c2a48959f35b86eb31fad1374afba884cf656c8cbcd23e5a4f44ebbfc9  Project-Grey-macOS.zip" | sha256sum --check
+          echo "91a1a32eb2e62f21f5d51d21f778d642d584276b1cc84eaff733ce0156863720  latest.json" | sha256sum --check
+          echo "77937ed9b10ef6e3c5bb61c2fe99115cee7c4318e99f140e97e07b613fbcf49f  windows.json" | sha256sum --check
+          unzip -tq Project-Grey-Windows.zip
+          unzip -tq Project-Grey-macOS.zip
+      - name: Create release at the tested revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          cat > notes.md <<'NOTES'
+          **Chapter 0 · Windows x64 & macOS (Intel and Apple Silicon)**
+
+          The forest in the new main menu remembers your last Insanity level. Listen for changes in the birds and whispers as the fog thickens.
+
+          - **Windows** — Extract the entire Windows ZIP to a writable folder and run **Project Grey.exe**. This preview has no publisher signature.
+          - **Mac** — Extract the macOS ZIP and move the app to a writable folder. This preview is not notarized by Apple.
+          - **Updates** — Press **U** in the main menu to check or install and restart. On Mac v0.2.0 or v0.3.0 use **Esc → U**. Progress saves between scenes.
+
+          **Türkçe** — Ana menüdeki sisli orman kayıtlı Insanity seviyene göre değişiyor. Windows’ta ZIP’in tamamını yazılabilir bir klasöre çıkarıp **Project Grey.exe** dosyasını aç. Mac’te uygulamayı yazılabilir bir klasöre taşı. Ana menüde **U** ile güncellemeyi denetleyip yükleyebilirsin. Önceki Mac sürümünde **Esc → U** kullan. Oyun güncellenince yeniden açılır.
+          NOTES
+          gh release create v0.3.1 Project-Grey-Windows.zip Project-Grey-macOS.zip latest.json windows.json --draft --target f7e7ab156b7f75c979e4875e087d957db7571bc1 --title 'Project Grey v0.3.1 — Chapter 0' --notes-file notes.md
+          gh release view v0.3.1 --json assets --jq '.assets[] | [.name,.size] | @tsv' > assets.txt
+          grep -Fx $'Project-Grey-Windows.zip\t55704755' assets.txt
+          grep -Fx $'Project-Grey-macOS.zip\t61690465' assets.txt
+          grep -Fx $'latest.json\t236' assets.txt
+          grep -Fx $'windows.json\t237' assets.txt
+          gh release edit v0.3.1 --draft=false --latest
+  windows:
+    if: github.repository == 'UtkuSezer/Project-Grey-Updates' && github.actor == 'UtkuSezer'
+    runs-on: windows-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Verify Windows update and restart
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://raw.githubusercontent.com/UtkuSezer/Project-Grey-Updates/f7e7ab156b7f75c979e4875e087d957db7571bc1/Project-Grey-Windows.zip' -OutFile game.zip
+          if ((Get-FileHash game.zip).Hash -ne '972d76e34c96b9634828f1ac8d3e4d15b9d0e4d316d567b1a4a510bfba9942ee') { throw 'zip' }
+          Expand-Archive game.zip .
+          Copy-Item 'Project Grey/GreyUpdate.exe' .
+          Set-Location 'Project Grey'
+          function Invoke-Grey([string]$command) {
+            $pi = [Diagnostics.ProcessStartInfo]::new("$PWD/../GreyUpdate.exe",$command)
+            $pi.WorkingDirectory = $PWD.Path
+            $pi.UseShellExecute = $false
+            $pi.RedirectStandardOutput = $true
+            $p = [Diagnostics.Process]::Start($pi)
+            $script:result = $p.StandardOutput.ReadLine()
+            $script:helper = $p
+          }
+          Invoke-Grey 'check'
+          if ($result -ne 'current') { throw "check $result" }
+          Set-Content Grey.version '0.3.0' -Encoding ascii
+          Invoke-Grey 'check'
+          if ($result -ne '0.3.1') { throw "offer $result" }
+          $parent = Start-Process ping.exe -ArgumentList '-n 180 127.0.0.1' -PassThru
+          Invoke-Grey "install 0.3.1 $($parent.Id)"
+          if ($result -ne 'ready') { throw "stage $result" }
+          $parent.Kill()
+          if (!$helper.WaitForExit(40000) -or (Get-Content Grey.version) -ne '0.3.1') { throw 'swap' }
+          Start-Sleep 8
+          Get-Process 'Project Grey' -ErrorAction Stop | Stop-Process
